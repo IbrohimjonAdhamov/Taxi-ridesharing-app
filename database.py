@@ -1,6 +1,12 @@
 import sqlite3
 from pathlib import Path
 
+from ride import RideStatus, change_status
+
+
+class _RideAcceptanceFailed(Exception):
+    pass
+
 
 def connect() -> sqlite3.Connection:
     connection = sqlite3.connect(Path(__file__).with_name("taxi.db"))
@@ -114,5 +120,130 @@ def update_location(name: str, lat: float, lon: float) -> bool:
         )
         connection.commit()
         return cursor.rowcount > 0
+    finally:
+        connection.close()
+
+
+def create_ride(
+    rider_name: str,
+    pickup: tuple[float, float],
+    dropoff: tuple[float, float],
+    fare: int,
+) -> int:
+    pickup_lat, pickup_lon = pickup
+    dropoff_lat, dropoff_lon = dropoff
+    connection = connect()
+    try:
+        cursor = connection.execute(
+            """
+            INSERT INTO rides (
+                rider_name,
+                pickup_latitude,
+                pickup_longitude,
+                dropoff_latitude,
+                dropoff_longitude,
+                fare
+            )
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (rider_name, pickup_lat, pickup_lon, dropoff_lat, dropoff_lon, fare),
+        )
+        connection.commit()
+        ride_id = cursor.lastrowid
+        if ride_id is None:
+            raise RuntimeError("Ride insert did not return an id")
+        return ride_id
+    finally:
+        connection.close()
+
+
+def get_ride_status(ride_id: int) -> RideStatus | None:
+    connection = connect()
+    try:
+        cursor = connection.execute(
+            "SELECT status FROM rides WHERE id = ?",
+            (ride_id,),
+        )
+        row = cursor.fetchone()
+        return RideStatus(row[0]) if row is not None else None
+    finally:
+        connection.close()
+
+
+def change_ride_status(ride_id: int, new_status: RideStatus) -> bool:
+    if new_status is RideStatus.ACCEPTED:
+        raise ValueError("Accept a ride with accept_ride()")
+
+    connection = connect()
+    try:
+        with connection:
+            cursor = connection.execute(
+                "SELECT status, driver_id FROM rides WHERE id = ?",
+                (ride_id,),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                return False
+
+            current_status = RideStatus(row[0])
+            driver_id = row[1]
+            updated_status = change_status(current_status, new_status)
+            cursor = connection.execute(
+                """
+                UPDATE rides
+                SET status = ?
+                WHERE id = ? AND status = ?
+                """,
+                (updated_status.value, ride_id, current_status.value),
+            )
+            if cursor.rowcount == 0:
+                return False
+
+            if (
+                new_status in {RideStatus.COMPLETED, RideStatus.CANCELLED}
+                and driver_id is not None
+            ):
+                connection.execute(
+                    "UPDATE drivers SET is_available = 1 WHERE id = ?",
+                    (driver_id,),
+                )
+            return True
+    finally:
+        connection.close()
+
+
+def accept_ride(ride_id: int, driver_id: int) -> bool:
+    connection = connect()
+    try:
+        with connection:
+            ride_cursor = connection.execute(
+                """
+                UPDATE rides
+                SET driver_id = ?, status = ?
+                WHERE id = ? AND status = ?
+                """,
+                (
+                    driver_id,
+                    RideStatus.ACCEPTED.value,
+                    ride_id,
+                    RideStatus.REQUESTED.value,
+                ),
+            )
+            if ride_cursor.rowcount == 0:
+                raise _RideAcceptanceFailed
+
+            driver_cursor = connection.execute(
+                """
+                UPDATE drivers
+                SET is_available = 0
+                WHERE id = ? AND is_available = 1
+                """,
+                (driver_id,),
+            )
+            if driver_cursor.rowcount == 0:
+                raise _RideAcceptanceFailed
+        return True
+    except _RideAcceptanceFailed:
+        return False
     finally:
         connection.close()

@@ -1,17 +1,36 @@
+import requests
 from fastapi import FastAPI, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from database import (
     add_driver,
     add_rating as store_rating,
+    create_ride,
     get_average_rating,
     get_driver,
     get_drivers as fetch_drivers,
+    get_ride_status,
     init_db,
     update_location,
 )
+from fare import estimate_fare
+from matching import distance_km
+from routing import get_route
 
 
 app = FastAPI()
+
+
+class Point(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+
+
+class RideRequest(BaseModel):
+    rider_name: str = Field(min_length=1)
+    pickup: Point
+    dropoff: Point
+
 
 init_db()
 add_driver("Bobur", 40.3870, 71.7870)
@@ -57,3 +76,32 @@ def rate_driver(name: str, stars: int = Query(ge=1, le=5)):
         "name": name,
         "average_rating": get_average_rating(name),
     }
+
+
+@app.post("/rides")
+def request_ride(ride_request: RideRequest):
+    pickup = (ride_request.pickup.lat, ride_request.pickup.lon)
+    dropoff = (ride_request.dropoff.lat, ride_request.dropoff.lon)
+
+    try:
+        distance, _duration_minutes = get_route(pickup, dropoff)
+        approximate = False
+    except requests.RequestException:
+        distance = distance_km(pickup, dropoff)
+        approximate = True
+
+    fare = round(estimate_fare(distance, 1.0))
+    ride_id = create_ride(ride_request.rider_name, pickup, dropoff, fare)
+    return {
+        "ride_id": ride_id,
+        "fare": fare,
+        "approximate": approximate,
+    }
+
+
+@app.get("/rides/{ride_id}")
+def read_ride(ride_id: int):
+    status = get_ride_status(ride_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail="Ride not found")
+    return {"ride_id": ride_id, "status": status.value}
