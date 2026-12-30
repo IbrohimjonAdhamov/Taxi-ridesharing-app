@@ -1,20 +1,26 @@
 import requests
 from fastapi import FastAPI, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from database import (
     add_driver,
     add_rating as store_rating,
+    accept_ride,
+    change_ride_status,
+    count_free_drivers,
+    count_waiting_rides,
     create_ride,
     get_average_rating,
     get_driver,
     get_drivers as fetch_drivers,
+    get_ride_pickup,
     get_ride_status,
     init_db,
     update_location,
 )
-from fare import estimate_fare
+from fare import estimate_fare, surge_multiplier
 from matching import distance_km
+from ride import RideStatus
 from routing import get_route
 
 
@@ -27,6 +33,8 @@ class Point(BaseModel):
 
 
 class RideRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
     rider_name: str = Field(min_length=1)
     pickup: Point
     dropoff: Point
@@ -84,18 +92,20 @@ def request_ride(ride_request: RideRequest):
     dropoff = (ride_request.dropoff.lat, ride_request.dropoff.lon)
 
     try:
-        distance, _duration_minutes = get_route(pickup, dropoff)
+        distance, _ = get_route(pickup, dropoff)
         approximate = False
     except requests.RequestException:
         distance = distance_km(pickup, dropoff)
         approximate = True
 
-    fare = round(estimate_fare(distance, 1.0))
+    surge = surge_multiplier(count_waiting_rides() + 1, count_free_drivers())
+    fare = round(estimate_fare(distance, surge))
     ride_id = create_ride(ride_request.rider_name, pickup, dropoff, fare)
     return {
         "ride_id": ride_id,
         "fare": fare,
         "approximate": approximate,
+        "surge": surge,
     }
 
 
@@ -105,3 +115,106 @@ def read_ride(ride_id: int):
     if status is None:
         raise HTTPException(status_code=404, detail="Ride not found")
     return {"ride_id": ride_id, "status": status.value}
+
+
+@app.post("/rides/{ride_id}/accept")
+def accept_requested_ride(ride_id: int, driver_name: str):
+    driver = get_driver(driver_name)
+    if driver is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Driver '{driver_name}' not found",
+        )
+    if get_ride_status(ride_id) is None:
+        raise HTTPException(status_code=404, detail="Ride not found")
+    if not accept_ride(ride_id, driver[0]):
+        raise HTTPException(
+            status_code=409,
+            detail="Ride or driver is no longer available",
+        )
+    return {"ride_id": ride_id, "status": RideStatus.ACCEPTED.value}
+
+
+@app.post("/rides/{ride_id}/status")
+def update_ride_status(ride_id: int, new_status: RideStatus):
+    try:
+        changed = change_ride_status(ride_id, new_status)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
+    if not changed:
+        if get_ride_status(ride_id) is None:
+            raise HTTPException(status_code=404, detail="Ride not found")
+        raise HTTPException(
+            status_code=409,
+            detail="Ride status changed before the update could be applied",
+        )
+    return {"ride_id": ride_id, "status": new_status.value}
+
+
+@app.post("/rides/{ride_id}/match")
+def match_ride(ride_id: int):
+    pickup = get_ride_pickup(ride_id)
+    if pickup is None:
+        raise HTTPException(status_code=404, detail="Ride not found")
+
+    status = get_ride_status(ride_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail="Ride not found")
+    if status is not RideStatus.REQUESTED:
+        raise HTTPException(status_code=409, detail="Ride is not requested")
+
+    def distance_to_pickup(row: tuple[int, str, float, float, int]) -> float:
+        return distance_km(pickup, (row[2], row[3]))
+
+    nearby = sorted(
+        [
+            row
+            for row in fetch_drivers()
+            if row[4] and distance_to_pickup(row) <= 5
+        ],
+        key=distance_to_pickup,
+    )
+
+    for driver in nearby:
+        if accept_ride(ride_id, driver[0]):
+            return {
+                "ride_id": ride_id,
+                "status": RideStatus.ACCEPTED.value,
+                "driver_name": driver[1],
+            }
+
+    status = get_ride_status(ride_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail="Ride not found")
+    if status is not RideStatus.REQUESTED:
+        raise HTTPException(status_code=409, detail="Ride is no longer requested")
+
+    try:
+        changed = change_ride_status(ride_id, RideStatus.NO_DRIVER_FOUND)
+    except ValueError as error:
+        status = get_ride_status(ride_id)
+        if status is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Ride not found",
+            ) from error
+        raise HTTPException(
+            status_code=409,
+            detail="Ride status changed during matching",
+        ) from error
+
+    if not changed:
+        status = get_ride_status(ride_id)
+        if status is None:
+            raise HTTPException(status_code=404, detail="Ride not found")
+        raise HTTPException(
+            status_code=409,
+            detail="Ride status changed during matching",
+        )
+
+    return {
+        "ride_id": ride_id,
+        "status": RideStatus.NO_DRIVER_FOUND.value,
+        "driver_name": None,
+    }

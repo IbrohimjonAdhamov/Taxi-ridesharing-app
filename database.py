@@ -170,6 +170,46 @@ def get_ride_status(ride_id: int) -> RideStatus | None:
         connection.close()
 
 
+def get_ride_pickup(ride_id: int) -> tuple[float, float] | None:
+    connection = connect()
+    try:
+        cursor = connection.execute(
+            """
+            SELECT pickup_latitude, pickup_longitude
+            FROM rides
+            WHERE id = ?
+            """,
+            (ride_id,),
+        )
+        row = cursor.fetchone()
+        return (row[0], row[1]) if row is not None else None
+    finally:
+        connection.close()
+
+
+def count_waiting_rides() -> int:
+    connection = connect()
+    try:
+        cursor = connection.execute(
+            "SELECT COUNT(*) FROM rides WHERE status = ?",
+            (RideStatus.REQUESTED.value,),
+        )
+        return cursor.fetchone()[0]
+    finally:
+        connection.close()
+
+
+def count_free_drivers() -> int:
+    connection = connect()
+    try:
+        cursor = connection.execute(
+            "SELECT COUNT(*) FROM drivers WHERE is_available = 1"
+        )
+        return cursor.fetchone()[0]
+    finally:
+        connection.close()
+
+
 def change_ride_status(ride_id: int, new_status: RideStatus) -> bool:
     if new_status is RideStatus.ACCEPTED:
         raise ValueError("Accept a ride with accept_ride()")
