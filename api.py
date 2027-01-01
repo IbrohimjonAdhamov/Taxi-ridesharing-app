@@ -1,10 +1,14 @@
 from contextlib import asynccontextmanager
-from typing import Literal
+from pathlib import Path
 
 import requests
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
+from auth import create_password, create_token, hash_token, verify_password
 from database import (
     add_driver,
     add_rating as store_rating,
@@ -14,13 +18,20 @@ from database import (
     count_free_drivers,
     count_waiting_rides,
     create_ride,
+    create_session,
+    create_user,
     get_average_rating,
     get_driver,
+    get_driver_by_user_id,
     get_drivers as fetch_drivers,
     get_ride_fare,
     get_ride_driver,
     get_ride_pickup,
+    get_ride_participants,
+    get_ride_rider_id,
     get_ride_status,
+    get_session_user,
+    get_user,
     init_db,
     update_location,
 )
@@ -42,12 +53,106 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
+WEB_DIR = Path(__file__).with_name("web")
+app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+bearer = HTTPBearer(auto_error=False)
 
 TRACKABLE_STATUSES = {
     RideStatus.ACCEPTED,
     RideStatus.ARRIVED,
     RideStatus.IN_PROGRESS,
 }
+
+ALLOWED_STATUSES_BY_ROLE = {
+    "rider": {RideStatus.CANCELLED},
+    "driver": {
+        RideStatus.ARRIVED,
+        RideStatus.IN_PROGRESS,
+        RideStatus.AWAITING_PAYMENT,
+        RideStatus.COMPLETED,
+        RideStatus.CANCELLED,
+    },
+}
+
+
+class Credentials(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=3, max_length=30)
+    password: str = Field(min_length=8, max_length=128)
+
+
+@app.get("/", include_in_schema=False)
+def map_screen():
+    return FileResponse(WEB_DIR / "index.html")
+
+
+@app.post("/register")
+def register(credentials: Credentials):
+    salt, password_hash = create_password(credentials.password)
+    if not create_user(credentials.username, password_hash, salt, "rider"):
+        raise HTTPException(status_code=409, detail="Username is already registered")
+    return {"username": credentials.username, "role": "rider"}
+
+
+@app.post("/login")
+def login(credentials: Credentials):
+    user = get_user(credentials.username)
+    if user is None or not verify_password(credentials.password, user[2], user[1]):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid username or password",
+        )
+
+    token = create_token()
+    create_session(user[0], hash_token(token))
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "username": credentials.username,
+        "role": user[3],
+    }
+
+
+def current_user(
+    auth: HTTPAuthorizationCredentials | None = Depends(bearer),
+) -> tuple[int, str, str]:
+    if auth is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    user = get_session_user(hash_token(auth.credentials))
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user
+
+
+def require_own_ride(ride_id: int, user: tuple[int, str, str]) -> None:
+    rider_id = get_ride_rider_id(ride_id)
+    if rider_id != user[0]:
+        raise HTTPException(status_code=404, detail="Ride not found")
+
+
+def require_driver(
+    user: tuple[int, str, str] = Depends(current_user),
+) -> tuple[int, str, str]:
+    if user[2] != "driver":
+        raise HTTPException(status_code=403, detail="Driver account required")
+    return user
+
+
+@app.get("/me")
+def read_current_user(
+    user: tuple[int, str, str] = Depends(current_user),
+):
+    return {"username": user[1], "role": user[2]}
 
 
 class Point(BaseModel):
@@ -64,7 +169,8 @@ class RideRequest(BaseModel):
 
 
 class SOSRequest(BaseModel):
-    sender: Literal["rider", "driver"]
+    model_config = ConfigDict(extra="forbid")
+
     location: Point
 
 
@@ -142,7 +248,10 @@ def rate_driver(name: str, stars: int = Query(ge=1, le=5)):
 
 
 @app.post("/rides")
-def request_ride(ride_request: RideRequest):
+def request_ride(
+    ride_request: RideRequest,
+    user: tuple[int, str, str] = Depends(current_user),
+):
     pickup = (ride_request.pickup.lat, ride_request.pickup.lon)
     dropoff = (ride_request.dropoff.lat, ride_request.dropoff.lon)
 
@@ -155,7 +264,13 @@ def request_ride(ride_request: RideRequest):
 
     surge = surge_multiplier(count_waiting_rides() + 1, count_free_drivers())
     fare = round(estimate_fare(distance, surge))
-    ride_id = create_ride(ride_request.rider_name, pickup, dropoff, fare)
+    ride_id = create_ride(
+        ride_request.rider_name,
+        pickup,
+        dropoff,
+        fare,
+        rider_id=user[0],
+    )
     return {
         "ride_id": ride_id,
         "fare": fare,
@@ -165,7 +280,11 @@ def request_ride(ride_request: RideRequest):
 
 
 @app.get("/rides/{ride_id}")
-def read_ride(ride_id: int):
+def read_ride(
+    ride_id: int,
+    user: tuple[int, str, str] = Depends(current_user),
+):
+    require_own_ride(ride_id, user)
     status = get_ride_status(ride_id)
     if status is None:
         raise HTTPException(status_code=404, detail="Ride not found")
@@ -173,7 +292,11 @@ def read_ride(ride_id: int):
 
 
 @app.get("/rides/{ride_id}/driver-location")
-def driver_location(ride_id: int):
+def driver_location(
+    ride_id: int,
+    user: tuple[int, str, str] = Depends(current_user),
+):
+    require_own_ride(ride_id, user)
     status = get_ride_status(ride_id)
     if status is None:
         raise HTTPException(status_code=404, detail="Ride not found")
@@ -191,7 +314,12 @@ def driver_location(ride_id: int):
 
 
 @app.post("/rides/{ride_id}/sos")
-def create_sos_alert(ride_id: int, sos_request: SOSRequest):
+def create_sos_alert(
+    ride_id: int,
+    sos_request: SOSRequest,
+    user: tuple[int, str, str] = Depends(current_user),
+):
+    require_own_ride(ride_id, user)
     status = get_ride_status(ride_id)
     if status is None:
         raise HTTPException(status_code=404, detail="Ride not found")
@@ -203,7 +331,7 @@ def create_sos_alert(ride_id: int, sos_request: SOSRequest):
 
     alert_id = add_sos_alert(
         ride_id,
-        sos_request.sender,
+        "rider",
         sos_request.location.lat,
         sos_request.location.lon,
     )
@@ -211,7 +339,12 @@ def create_sos_alert(ride_id: int, sos_request: SOSRequest):
 
 
 @app.get("/rides/{ride_id}/split")
-def split_ride_fare(ride_id: int, riders: int = Query(ge=1, le=4)):
+def split_ride_fare(
+    ride_id: int,
+    riders: int = Query(ge=1, le=4),
+    user: tuple[int, str, str] = Depends(current_user),
+):
+    require_own_ride(ride_id, user)
     fare = get_ride_fare(ride_id)
     if fare is None:
         raise HTTPException(status_code=404, detail="Ride not found")
@@ -223,12 +356,15 @@ def split_ride_fare(ride_id: int, riders: int = Query(ge=1, le=4)):
 
 
 @app.post("/rides/{ride_id}/accept")
-def accept_requested_ride(ride_id: int, driver_name: str):
-    driver = get_driver(driver_name)
+def accept_requested_ride(
+    ride_id: int,
+    user: tuple[int, str, str] = Depends(require_driver),
+):
+    driver = get_driver_by_user_id(user[0])
     if driver is None:
         raise HTTPException(
-            status_code=404,
-            detail=f"Driver '{driver_name}' not found",
+            status_code=403,
+            detail="No driver is linked to this account",
         )
     if get_ride_status(ride_id) is None:
         raise HTTPException(status_code=404, detail="Ride not found")
@@ -241,7 +377,32 @@ def accept_requested_ride(ride_id: int, driver_name: str):
 
 
 @app.post("/rides/{ride_id}/status")
-def update_ride_status(ride_id: int, new_status: RideStatus):
+def update_ride_status(
+    ride_id: int,
+    new_status: RideStatus,
+    user: tuple[int, str, str] = Depends(current_user),
+):
+    participants = get_ride_participants(ride_id)
+    if participants is None:
+        raise HTTPException(status_code=404, detail="Ride not found")
+    rider_id, assigned_driver_id = participants
+
+    if user[2] == "rider":
+        is_own_ride = rider_id == user[0]
+    elif user[2] == "driver":
+        driver = get_driver_by_user_id(user[0])
+        is_own_ride = driver is not None and assigned_driver_id == driver[0]
+    else:
+        is_own_ride = False
+
+    if not is_own_ride:
+        raise HTTPException(status_code=404, detail="Ride not found")
+    if new_status not in ALLOWED_STATUSES_BY_ROLE.get(user[2], set()):
+        raise HTTPException(
+            status_code=403,
+            detail="Your role cannot set this ride status",
+        )
+
     try:
         changed = change_ride_status(ride_id, new_status)
     except ValueError as error:
@@ -258,7 +419,11 @@ def update_ride_status(ride_id: int, new_status: RideStatus):
 
 
 @app.post("/rides/{ride_id}/match")
-def match_ride(ride_id: int):
+def match_ride(
+    ride_id: int,
+    user: tuple[int, str, str] = Depends(current_user),
+):
+    require_own_ride(ride_id, user)
     pickup = get_ride_pickup(ride_id)
     if pickup is None:
         raise HTTPException(status_code=404, detail="Ride not found")

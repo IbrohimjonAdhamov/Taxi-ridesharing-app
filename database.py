@@ -20,6 +20,15 @@ def connect() -> sqlite3.Connection:
 def init_db() -> None:
     connection = connect()
     try:
+        driver_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(drivers)")
+        }
+        if driver_columns and "user_id" not in driver_columns:
+            connection.execute(
+                "ALTER TABLE drivers ADD COLUMN user_id INTEGER REFERENCES users(id)"
+            )
+            connection.commit()
+
         schema = Path(__file__).with_name("schema.sql").read_text(
             encoding="utf-8"
         )
@@ -40,6 +49,79 @@ def add_driver(name: str, lat: float, lon: float) -> None:
             (name, lat, lon),
         )
         connection.commit()
+    finally:
+        connection.close()
+
+
+def create_user(
+    username: str,
+    password_hash: bytes,
+    salt: bytes,
+    role: str,
+) -> bool:
+    connection = connect()
+    try:
+        connection.execute(
+            """
+            INSERT INTO users (username, password_hash, salt, role)
+            VALUES (?, ?, ?, ?)
+            """,
+            (username, password_hash, salt, role),
+        )
+        connection.commit()
+        return True
+    except sqlite3.IntegrityError:
+        connection.rollback()
+        return False
+    finally:
+        connection.close()
+
+
+def get_user(username: str) -> tuple[int, bytes, bytes, str] | None:
+    connection = connect()
+    try:
+        cursor = connection.execute(
+            """
+            SELECT id, password_hash, salt, role
+            FROM users
+            WHERE username = ?
+            """,
+            (username,),
+        )
+        return cursor.fetchone()
+    finally:
+        connection.close()
+
+
+def create_session(user_id: int, token_hash: str) -> None:
+    connection = connect()
+    try:
+        connection.execute(
+            """
+            INSERT INTO sessions (token_hash, user_id, expires_at)
+            VALUES (?, ?, datetime('now', '+1 day'))
+            """,
+            (token_hash, user_id),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def get_session_user(token_hash: str) -> tuple[int, str, str] | None:
+    connection = connect()
+    try:
+        cursor = connection.execute(
+            """
+            SELECT users.id, users.username, users.role
+            FROM sessions
+            JOIN users ON sessions.user_id = users.id
+            WHERE sessions.token_hash = ?
+                AND sessions.expires_at > datetime('now')
+            """,
+            (token_hash,),
+        )
+        return cursor.fetchone()
     finally:
         connection.close()
 
@@ -65,6 +147,24 @@ def get_driver(name: str) -> tuple[int, str, float, float, int] | None:
             WHERE name = ?
             """,
             (name,),
+        )
+        return cursor.fetchone()
+    finally:
+        connection.close()
+
+
+def get_driver_by_user_id(
+    user_id: int,
+) -> tuple[int, str, float, float, int] | None:
+    connection = connect()
+    try:
+        cursor = connection.execute(
+            """
+            SELECT id, name, latitude, longitude, is_available
+            FROM drivers
+            WHERE user_id = ?
+            """,
+            (user_id,),
         )
         return cursor.fetchone()
     finally:
@@ -132,6 +232,7 @@ def create_ride(
     pickup: tuple[float, float],
     dropoff: tuple[float, float],
     fare: int,
+    rider_id: int | None = None,
 ) -> int:
     pickup_lat, pickup_lon = pickup
     dropoff_lat, dropoff_lon = dropoff
@@ -146,11 +247,20 @@ def create_ride(
                 dropoff_latitude,
                 dropoff_longitude,
                 fare,
-                created_at
+                created_at,
+                rider_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+            VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?)
             """,
-            (rider_name, pickup_lat, pickup_lon, dropoff_lat, dropoff_lon, fare),
+            (
+                rider_name,
+                pickup_lat,
+                pickup_lon,
+                dropoff_lat,
+                dropoff_lon,
+                fare,
+                rider_id,
+            ),
         )
         connection.commit()
         ride_id = cursor.lastrowid
@@ -189,6 +299,33 @@ def get_ride_status(ride_id: int) -> RideStatus | None:
         )
         row = cursor.fetchone()
         return RideStatus(row[0]) if row is not None else None
+    finally:
+        connection.close()
+
+
+def get_ride_rider_id(ride_id: int) -> int | None:
+    connection = connect()
+    try:
+        cursor = connection.execute(
+            "SELECT rider_id FROM rides WHERE id = ?",
+            (ride_id,),
+        )
+        row = cursor.fetchone()
+        return row[0] if row is not None else None
+    finally:
+        connection.close()
+
+
+def get_ride_participants(
+    ride_id: int,
+) -> tuple[int | None, int | None] | None:
+    connection = connect()
+    try:
+        cursor = connection.execute(
+            "SELECT rider_id, driver_id FROM rides WHERE id = ?",
+            (ride_id,),
+        )
+        return cursor.fetchone()
     finally:
         connection.close()
 

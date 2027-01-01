@@ -4,8 +4,13 @@ CREATE TABLE IF NOT EXISTS drivers (
     latitude REAL NOT NULL,
     longitude REAL NOT NULL,
     is_available INTEGER NOT NULL DEFAULT 1
-        CHECK (is_available IN (0, 1))
+        CHECK (is_available IN (0, 1)),
+    user_id INTEGER,
+    FOREIGN KEY (user_id) REFERENCES users (id)
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_drivers_user_id
+    ON drivers (user_id);
 
 CREATE TABLE IF NOT EXISTS ratings (
     id INTEGER PRIMARY KEY,
@@ -37,7 +42,9 @@ CREATE TABLE IF NOT EXISTS rides (
         ),
     fare INTEGER NOT NULL,
     created_at TEXT,
-    FOREIGN KEY (driver_id) REFERENCES drivers (id)
+        rider_id INTEGER,
+        FOREIGN KEY (driver_id) REFERENCES drivers (id),
+        FOREIGN KEY (rider_id) REFERENCES users (id)
 );
 
 CREATE TABLE IF NOT EXISTS sos_alerts (
@@ -48,4 +55,19 @@ CREATE TABLE IF NOT EXISTS sos_alerts (
     longitude REAL NOT NULL,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (ride_id) REFERENCES rides (id)
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    password_hash BLOB NOT NULL,
+    salt BLOB NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('rider', 'driver'))
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY NOT NULL,
+    user_id INTEGER NOT NULL,
+    expires_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users (id)
 );

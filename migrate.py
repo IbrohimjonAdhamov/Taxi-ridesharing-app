@@ -1,6 +1,7 @@
-from database import connect
+from database import connect, init_db
 
 
+init_db()
 connection = connect()
 try:
     columns = {
@@ -8,6 +9,11 @@ try:
     }
     if "created_at" not in columns:
         connection.execute("ALTER TABLE rides ADD COLUMN created_at TEXT")
+        connection.commit()
+    if "rider_id" not in columns:
+        connection.execute(
+            "ALTER TABLE rides ADD COLUMN rider_id INTEGER REFERENCES users(id)"
+        )
         connection.commit()
 finally:
     connection.close()
