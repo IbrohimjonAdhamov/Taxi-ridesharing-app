@@ -479,6 +479,8 @@ def test_rider_can_rate_only_their_completed_ride_once(client):
 def test_available_rides_are_driver_only_and_hide_accepted_rides(client):
     no_token = client.get("/driver/rides/available")
     assert no_token.status_code == 401
+    no_token_current = client.get("/driver/rides/current")
+    assert no_token_current.status_code == 401
 
     rider_headers = login_headers(client, "available-rider")
     rider_access = client.get(
@@ -486,6 +488,11 @@ def test_available_rides_are_driver_only_and_hide_accepted_rides(client):
         headers=rider_headers,
     )
     assert rider_access.status_code == 403
+    rider_current = client.get(
+        "/driver/rides/current",
+        headers=rider_headers,
+    )
+    assert rider_current.status_code == 403
 
     requested = client.post("/rides", json=RIDE_REQUEST, headers=rider_headers)
     assert requested.status_code == 200
@@ -518,3 +525,49 @@ def test_available_rides_are_driver_only_and_hide_accepted_rides(client):
     )
     assert after_accept.status_code == 200
     assert after_accept.json() == []
+
+    current = client.get("/driver/rides/current", headers=driver_headers)
+    assert current.status_code == 200
+    assert current.json() == {"ride_id": ride_id, "status": "accepted"}
+
+    for status in ("arrived", "in_progress", "awaiting_payment"):
+        changed = client.post(
+            f"/rides/{ride_id}/status",
+            params={"new_status": status},
+            headers=driver_headers,
+        )
+        assert changed.status_code == 200
+        current = client.get("/driver/rides/current", headers=driver_headers)
+        assert current.status_code == 200
+        assert current.json() == {"ride_id": ride_id, "status": status}
+
+    completed = client.post(
+        f"/rides/{ride_id}/status",
+        params={"new_status": "completed"},
+        headers=driver_headers,
+    )
+    assert completed.status_code == 200
+    current = client.get("/driver/rides/current", headers=driver_headers)
+    assert current.status_code == 200
+    assert current.json() == {"ride_id": None, "status": None}
+
+    cancelled_request = client.post(
+        "/rides",
+        json=RIDE_REQUEST,
+        headers=rider_headers,
+    )
+    cancelled_ride_id = cancelled_request.json()["ride_id"]
+    accepted = client.post(
+        f"/rides/{cancelled_ride_id}/accept",
+        headers=driver_headers,
+    )
+    assert accepted.status_code == 200
+    cancelled = client.post(
+        f"/rides/{cancelled_ride_id}/status",
+        params={"new_status": "cancelled"},
+        headers=rider_headers,
+    )
+    assert cancelled.status_code == 200
+    current = client.get("/driver/rides/current", headers=driver_headers)
+    assert current.status_code == 200
+    assert current.json() == {"ride_id": None, "status": None}

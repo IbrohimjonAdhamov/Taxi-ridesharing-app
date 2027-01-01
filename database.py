@@ -306,6 +306,32 @@ def get_ride_status(ride_id: int) -> RideStatus | None:
         connection.close()
 
 
+def get_current_ride(driver_id: int) -> tuple[int, str] | None:
+    connection = connect()
+    try:
+        cursor = connection.execute(
+            """
+            SELECT id, status
+            FROM rides
+            WHERE driver_id = ?
+                AND status IN (?, ?, ?, ?)
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (
+                driver_id,
+                RideStatus.ACCEPTED.value,
+                RideStatus.ARRIVED.value,
+                RideStatus.IN_PROGRESS.value,
+                RideStatus.AWAITING_PAYMENT.value,
+            ),
+        )
+        row = cursor.fetchone()
+        return (row[0], row[1]) if row is not None else None
+    finally:
+        connection.close()
+
+
 def get_ride_rider_id(ride_id: int) -> int | None:
     connection = connect()
     try:

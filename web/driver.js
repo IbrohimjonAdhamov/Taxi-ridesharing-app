@@ -9,6 +9,21 @@ let token = null;
 let ridePollTimer = null;
 let activeRideId = null;
 let acceptingRideId = null;
+let rideActionPending = false;
+let resetMessage = null;
+const STEPS = [
+  { label: "Arrived", status: "arrived" },
+  { label: "Start ride", status: "in_progress" },
+  { label: "Finish ride", status: "awaiting_payment" },
+  { label: "Payment received", status: "completed" },
+];
+const NEXT_STEP = {
+  accepted: 0,
+  arrived: 1,
+  in_progress: 2,
+  awaiting_payment: 3,
+};
+let stepIndex = 0;
 
 async function login(username, password) {
   message.textContent = "";
@@ -34,7 +49,7 @@ async function login(username, password) {
       ridePollTimer = null;
     }
     rideList.textContent = "";
-    await loadRides();
+    await syncWithServer();
   } catch (error) {
     message.textContent =
       error instanceof Error ? error.message : String(error);
@@ -53,6 +68,9 @@ async function authFetch(url, options = {}) {
     token = null;
     activeRideId = null;
     acceptingRideId = null;
+    rideActionPending = false;
+    stepIndex = 0;
+    resetMessage = null;
     if (ridePollTimer) {
       clearTimeout(ridePollTimer);
       ridePollTimer = null;
@@ -71,6 +89,9 @@ async function loadRides() {
 
   try {
     const response = await authFetch("/driver/rides/available");
+    if (activeRideId !== null || acceptingRideId !== null) {
+      return;
+    }
     if (!token || activeRideId !== null || acceptingRideId !== null) {
       return;
     }
@@ -79,6 +100,9 @@ async function loadRides() {
     }
 
     const data = await response.json();
+    if (activeRideId !== null || acceptingRideId !== null) {
+      return;
+    }
     if (!token || activeRideId !== null || acceptingRideId !== null) {
       return;
     }
@@ -110,9 +134,13 @@ async function loadRides() {
       rideList.append(item);
     }
 
-    message.textContent = data.length
-      ? `${data.length} waiting ride(s).`
-      : "No rides waiting right now.";
+    if (resetMessage !== null) {
+      message.textContent = resetMessage;
+    } else {
+      message.textContent = data.length
+        ? `${data.length} waiting ride(s).`
+        : "No rides waiting right now.";
+    }
     ridePollTimer = setTimeout(loadRides, 3000);
   } catch (error) {
     if (!token || activeRideId !== null || acceptingRideId !== null) {
@@ -124,12 +152,100 @@ async function loadRides() {
   }
 }
 
+function scheduleRideSync(delay = 5000) {
+  if (!token) {
+    return;
+  }
+
+  if (ridePollTimer) {
+    clearTimeout(ridePollTimer);
+  }
+  ridePollTimer = setTimeout(() => {
+    ridePollTimer = null;
+    if (rideActionPending) {
+      scheduleRideSync(delay);
+      return;
+    }
+    syncWithServer();
+  }, delay);
+}
+
+async function syncWithServer() {
+  if (!token) {
+    return;
+  }
+
+  const hadActiveRide = activeRideId !== null;
+  if (ridePollTimer) {
+    clearTimeout(ridePollTimer);
+    ridePollTimer = null;
+  }
+
+  try {
+    const response = await authFetch("/driver/rides/current");
+    if (response.status === 401) {
+      return;
+    }
+    if (rideActionPending) {
+      return;
+    }
+
+    const data = await response.json();
+    if (rideActionPending) {
+      return;
+    }
+    if (!response.ok) {
+      message.textContent =
+        typeof data.detail === "string"
+          ? data.detail
+          : "Couldn't check your current ride.";
+      scheduleRideSync();
+      return;
+    }
+
+    if (data.ride_id !== null) {
+      if (!Object.prototype.hasOwnProperty.call(NEXT_STEP, data.status)) {
+        message.textContent = "The server returned an unknown ride status.";
+        scheduleRideSync();
+        return;
+      }
+
+      activeRideId = data.ride_id;
+      acceptingRideId = null;
+      stepIndex = NEXT_STEP[data.status];
+      resetMessage = null;
+      showStepButton();
+      message.textContent =
+        `Restored ride ${activeRideId}. Next: ${STEPS[stepIndex].label}.`;
+      return;
+    }
+
+    activeRideId = null;
+    acceptingRideId = null;
+    stepIndex = 0;
+    resetMessage = hadActiveRide ? "This ride has ended." : null;
+    rideList.textContent = "";
+    await loadRides();
+  } catch (error) {
+    if (!token) {
+      return;
+    }
+
+    message.textContent =
+      `Couldn't confirm your current ride: ${
+        error instanceof Error ? error.message : String(error)
+      }. Retrying...`;
+    scheduleRideSync();
+  }
+}
+
 async function acceptRide(rideId) {
   if (!token || activeRideId !== null || acceptingRideId !== null) {
     return;
   }
 
   acceptingRideId = rideId;
+  resetMessage = null;
   if (ridePollTimer) {
     clearTimeout(ridePollTimer);
     ridePollTimer = null;
@@ -147,10 +263,7 @@ async function acceptRide(rideId) {
     const data = await response.json();
     if (response.status === 409) {
       acceptingRideId = null;
-      rideList.textContent = "";
-      message.textContent =
-        "Ride is no longer available, or you're already busy.";
-      ridePollTimer = setTimeout(loadRides, 1500);
+      await syncWithServer();
       return;
     }
     if (!response.ok) {
@@ -167,21 +280,99 @@ async function acceptRide(rideId) {
 
     activeRideId = rideId;
     acceptingRideId = null;
+    stepIndex = 0;
     if (ridePollTimer) {
       clearTimeout(ridePollTimer);
       ridePollTimer = null;
     }
     rideList.textContent = "";
     message.textContent = `You accepted ride ${rideId}.`;
+    showStepButton();
   } catch (error) {
     acceptingRideId = null;
     if (!token) {
       return;
     }
-    message.textContent =
-      error instanceof Error ? error.message : String(error);
-    ridePollTimer = setTimeout(loadRides, 5000);
+    await syncWithServer();
   }
+}
+
+function showStepButton() {
+  rideList.textContent = "";
+  if (activeRideId === null || stepIndex >= STEPS.length) {
+    return;
+  }
+
+  const step = STEPS[stepIndex];
+  const item = document.createElement("li");
+  const details = document.createElement("span");
+  details.textContent = `Active ride ${activeRideId}`;
+
+  const stepButton = document.createElement("button");
+  stepButton.type = "button";
+  stepButton.textContent = step.label;
+
+  stepButton.addEventListener("click", async () => {
+    if (!token || activeRideId === null || rideActionPending) {
+      return;
+    }
+
+    rideActionPending = true;
+    if (ridePollTimer) {
+      clearTimeout(ridePollTimer);
+      ridePollTimer = null;
+    }
+    stepButton.disabled = true;
+    message.textContent = `Updating ride ${activeRideId}: ${step.label}...`;
+
+    try {
+      const response = await authFetch(
+        `/rides/${activeRideId}/status?new_status=${encodeURIComponent(step.status)}`,
+        { method: "POST" },
+      );
+      if (response.status === 401) {
+        rideActionPending = false;
+        return;
+      }
+
+      const data = await response.json();
+      if (response.status === 409) {
+        rideActionPending = false;
+        await syncWithServer();
+        return;
+      }
+      if (!response.ok) {
+        rideActionPending = false;
+        stepButton.disabled = false;
+        message.textContent =
+          typeof data.detail === "string"
+            ? data.detail
+            : `Couldn't update the ride: ${step.label}.`;
+        scheduleRideSync();
+        return;
+      }
+
+      rideActionPending = false;
+      stepIndex += 1;
+      if (stepIndex >= STEPS.length) {
+        await syncWithServer();
+        return;
+      }
+
+      message.textContent = `Ride ${activeRideId}: ${step.label}.`;
+      showStepButton();
+    } catch {
+      rideActionPending = false;
+      if (!token) {
+        return;
+      }
+      await syncWithServer();
+    }
+  });
+
+  item.append(details, stepButton);
+  rideList.append(item);
+  scheduleRideSync();
 }
 
 loginForm.addEventListener("submit", async (event) => {

@@ -22,6 +22,7 @@ from database import (
     create_session,
     create_user,
     get_available_rides,
+    get_current_ride,
     get_driver_by_user_id,
     get_drivers as fetch_drivers,
     get_ride_fare,
@@ -169,6 +170,24 @@ def available_rides(
         }
         for ride_id, latitude, longitude in get_available_rides()
     ]
+
+
+@app.get("/driver/rides/current")
+def current_driver_ride(
+    user: tuple[int, str, str] = Depends(require_driver),
+):
+    driver = get_driver_by_user_id(user[0])
+    if driver is None:
+        raise HTTPException(
+            status_code=403,
+            detail="No driver is linked to this account",
+        )
+
+    ride = get_current_ride(driver[0])
+    if ride is None:
+        return {"ride_id": None, "status": None}
+    ride_id, status = ride
+    return {"ride_id": ride_id, "status": status}
 
 
 @app.get("/me")
