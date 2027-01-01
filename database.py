@@ -4,12 +4,15 @@ from pathlib import Path
 from ride import RideStatus, change_status
 
 
+DB_PATH = Path(__file__).with_name("taxi.db")
+
+
 class _RideAcceptanceFailed(Exception):
     pass
 
 
 def connect() -> sqlite3.Connection:
-    connection = sqlite3.connect(Path(__file__).with_name("taxi.db"))
+    connection = sqlite3.connect(DB_PATH)
     connection.execute("PRAGMA foreign_keys = ON")
     return connection
 
@@ -142,9 +145,10 @@ def create_ride(
                 pickup_longitude,
                 dropoff_latitude,
                 dropoff_longitude,
-                fare
+                fare,
+                created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
             """,
             (rider_name, pickup_lat, pickup_lon, dropoff_lat, dropoff_lon, fare),
         )
@@ -153,6 +157,25 @@ def create_ride(
         if ride_id is None:
             raise RuntimeError("Ride insert did not return an id")
         return ride_id
+    finally:
+        connection.close()
+
+
+def add_sos_alert(ride_id: int, sender: str, lat: float, lon: float) -> int:
+    connection = connect()
+    try:
+        cursor = connection.execute(
+            """
+            INSERT INTO sos_alerts (ride_id, sender, latitude, longitude)
+            VALUES (?, ?, ?, ?)
+            """,
+            (ride_id, sender, lat, lon),
+        )
+        connection.commit()
+        alert_id = cursor.lastrowid
+        if alert_id is None:
+            raise RuntimeError("SOS alert insert did not return an id")
+        return alert_id
     finally:
         connection.close()
 
@@ -187,11 +210,47 @@ def get_ride_pickup(ride_id: int) -> tuple[float, float] | None:
         connection.close()
 
 
+def get_ride_fare(ride_id: int) -> int | None:
+    connection = connect()
+    try:
+        cursor = connection.execute(
+            "SELECT fare FROM rides WHERE id = ?",
+            (ride_id,),
+        )
+        row = cursor.fetchone()
+        return row[0] if row is not None else None
+    finally:
+        connection.close()
+
+
+def get_ride_driver(ride_id: int) -> tuple[str, float, float] | None:
+    connection = connect()
+    try:
+        cursor = connection.execute(
+            """
+            SELECT drivers.name, drivers.latitude, drivers.longitude
+            FROM rides
+            JOIN drivers ON rides.driver_id = drivers.id
+            WHERE rides.id = ?
+            """,
+            (ride_id,),
+        )
+        row = cursor.fetchone()
+        return (row[0], row[1], row[2]) if row is not None else None
+    finally:
+        connection.close()
+
+
 def count_waiting_rides() -> int:
     connection = connect()
     try:
         cursor = connection.execute(
-            "SELECT COUNT(*) FROM rides WHERE status = ?",
+            """
+            SELECT COUNT(*)
+            FROM rides
+            WHERE status = ?
+                AND created_at >= datetime('now', '-5 minutes')
+            """,
             (RideStatus.REQUESTED.value,),
         )
         return cursor.fetchone()[0]

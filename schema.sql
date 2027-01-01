@@ -36,5 +36,16 @@ CREATE TABLE IF NOT EXISTS rides (
             )
         ),
     fare INTEGER NOT NULL,
+    created_at TEXT,
     FOREIGN KEY (driver_id) REFERENCES drivers (id)
+);
+
+CREATE TABLE IF NOT EXISTS sos_alerts (
+    id INTEGER PRIMARY KEY,
+    ride_id INTEGER NOT NULL,
+    sender TEXT NOT NULL CHECK (sender IN ('rider', 'driver')),
+    latitude REAL NOT NULL,
+    longitude REAL NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (ride_id) REFERENCES rides (id)
 );

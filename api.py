@@ -1,3 +1,6 @@
+from contextlib import asynccontextmanager
+from typing import Literal
+
 import requests
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -5,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from database import (
     add_driver,
     add_rating as store_rating,
+    add_sos_alert,
     accept_ride,
     change_ride_status,
     count_free_drivers,
@@ -13,18 +17,37 @@ from database import (
     get_average_rating,
     get_driver,
     get_drivers as fetch_drivers,
+    get_ride_fare,
+    get_ride_driver,
     get_ride_pickup,
     get_ride_status,
     init_db,
     update_location,
 )
-from fare import estimate_fare, surge_multiplier
+from fare import estimate_fare, split_fare, surge_multiplier
 from matching import distance_km
+from optimizer import best_route
 from ride import RideStatus
 from routing import get_route
+from sos import ALLOWED_SOS_STATUSES
 
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    add_driver("Bobur", 40.3870, 71.7870)
+    add_driver("Jasur", 40.3858, 71.7858)
+    add_driver("Aziz", 40.3868, 71.7860)
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+
+TRACKABLE_STATUSES = {
+    RideStatus.ACCEPTED,
+    RideStatus.ARRIVED,
+    RideStatus.IN_PROGRESS,
+}
 
 
 class Point(BaseModel):
@@ -40,10 +63,19 @@ class RideRequest(BaseModel):
     dropoff: Point
 
 
-init_db()
-add_driver("Bobur", 40.3870, 71.7870)
-add_driver("Jasur", 40.3858, 71.7858)
-add_driver("Aziz", 40.3868, 71.7860)
+class SOSRequest(BaseModel):
+    sender: Literal["rider", "driver"]
+    location: Point
+
+
+class RiderRoute(BaseModel):
+    pickup: Point
+    dropoff: Point
+
+
+class RouteOptimizationRequest(BaseModel):
+    start: Point
+    riders: list[RiderRoute] = Field(min_length=1, max_length=4)
 
 
 def driver_to_dict(row: tuple[int, str, float, float, int]) -> dict[str, object]:
@@ -58,6 +90,29 @@ def driver_to_dict(row: tuple[int, str, float, float, int]) -> dict[str, object]
 @app.get("/drivers")
 def get_drivers():
     return [driver_to_dict(row) for row in fetch_drivers()]
+
+
+@app.post("/routes/optimize")
+def optimize_shared_route(request: RouteOptimizationRequest):
+    start = (request.start.lat, request.start.lon)
+    riders = [
+        (
+            (rider.pickup.lat, rider.pickup.lon),
+            (rider.dropoff.lat, rider.dropoff.lon),
+        )
+        for rider in request.riders
+    ]
+    stops = best_route(start, riders)
+    return {
+        "stops": [
+            {
+                "rider_index": rider_index,
+                "stop_type": stop_type,
+                "location": location,
+            }
+            for rider_index, stop_type, location in stops
+        ]
+    }
 
 
 @app.put("/drivers/{name}/location")
@@ -115,6 +170,56 @@ def read_ride(ride_id: int):
     if status is None:
         raise HTTPException(status_code=404, detail="Ride not found")
     return {"ride_id": ride_id, "status": status.value}
+
+
+@app.get("/rides/{ride_id}/driver-location")
+def driver_location(ride_id: int):
+    status = get_ride_status(ride_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail="Ride not found")
+    if status not in TRACKABLE_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail="Driver location is unavailable for this ride status",
+        )
+
+    driver = get_ride_driver(ride_id)
+    if driver is None:
+        raise HTTPException(status_code=409, detail="Ride has no assigned driver")
+    driver_name, lat, lon = driver
+    return {"driver_name": driver_name, "location": (lat, lon)}
+
+
+@app.post("/rides/{ride_id}/sos")
+def create_sos_alert(ride_id: int, sos_request: SOSRequest):
+    status = get_ride_status(ride_id)
+    if status is None:
+        raise HTTPException(status_code=404, detail="Ride not found")
+    if status not in ALLOWED_SOS_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail="SOS alerts are not allowed for this ride status",
+        )
+
+    alert_id = add_sos_alert(
+        ride_id,
+        sos_request.sender,
+        sos_request.location.lat,
+        sos_request.location.lon,
+    )
+    return {"alert_id": alert_id}
+
+
+@app.get("/rides/{ride_id}/split")
+def split_ride_fare(ride_id: int, riders: int = Query(ge=1, le=4)):
+    fare = get_ride_fare(ride_id)
+    if fare is None:
+        raise HTTPException(status_code=404, detail="Ride not found")
+    return {
+        "ride_id": ride_id,
+        "fare": fare,
+        "shares": split_fare(fare, riders),
+    }
 
 
 @app.post("/rides/{ride_id}/accept")
