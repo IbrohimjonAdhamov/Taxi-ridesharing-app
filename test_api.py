@@ -46,6 +46,8 @@ def test_map_page_and_script_are_served(client):
     script = client.get("/static/app.js")
     assert script.status_code == 200
     assert "/driver-location" in script.text
+    assert "/routes/optimize" in script.text
+    assert 'id="optimize-shared-route"' in page.text
 
     driver_page = client.get("/driver")
     assert driver_page.status_code == 200
@@ -55,6 +57,27 @@ def test_map_page_and_script_are_served(client):
     driver_script = client.get("/driver.js")
     assert driver_script.status_code == 200
     assert "async function loadRides()" in driver_script.text
+
+
+def test_shared_route_optimization_returns_ordered_stops(client):
+    response = client.post(
+        "/routes/optimize",
+        json={
+            "start": {"lat": 0, "lon": 0},
+            "riders": [
+                {
+                    "pickup": {"lat": 0, "lon": 1},
+                    "dropoff": {"lat": 0, "lon": 2},
+                }
+            ],
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["stops"] == [
+        {"rider_index": 0, "stop_type": "pickup", "location": [0, 1]},
+        {"rider_index": 0, "stop_type": "dropoff", "location": [0, 2]},
+    ]
 
 
 def test_register_and_login(client):

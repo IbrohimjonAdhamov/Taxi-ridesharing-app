@@ -33,7 +33,7 @@ The app creates `taxi.db` next to the source files and seeds three driver record
 
 ### Create accounts
 
-Rider accounts are created through `POST /register` in `/docs`; registration creates rider accounts only. Log in on the rider page after registering.
+Riders can create an account with **Sign up** on the rider page; registration creates rider accounts only. `POST /register` is also available in `/docs`.
 
 To create a driver login, run this in another terminal while the app has been started at least once:
 
@@ -53,9 +53,9 @@ The normal driver status sequence is:
 requested → accepted → arrived → in_progress → awaiting_payment → completed
 ```
 
-Drivers advance through one status button at a time. The driver page checks the server for the current ride after login and periodically while a ride is active, so it can restore the next step after a refresh and notice when a ride ends. Riders can cancel eligible rides through the status API; cancellation is not currently exposed as a rider-page control.
+Drivers advance through one status button at a time. The driver page checks the server for the current ride after login and periodically while a ride is active, so it can restore the next step after a refresh and notice when a ride ends. Riders and drivers can cancel eligible rides from their pages. Riders can also split the fare, record an SOS alert, and rate the driver after completion. SOS alerts are only stored by the app; they do not notify anyone.
 
-Other API features include driver location updates, fare splitting, route optimization, ride ratings, and SOS alerts.
+Drivers can opt in to sharing browser geolocation from the dashboard; the rider page polls the latest saved driver location.
 
 ## Tests
 
@@ -65,7 +65,8 @@ python -m pytest -q
 
 ## Not finished
 
-- There is no rider sign-up form; riders must register through the API.
 - Payment is not processed. “Payment received” only changes the ride status to `completed`.
-- Rider-side cancellation, rating, and SOS controls are not present in the web UI, although related API endpoints exist.
-- Driver GPS is not collected automatically. The seeded coordinates remain in use until a client updates the driver's location through the API.
+- SOS alerts do not contact emergency services or notify a person.
+- The shared-route planner previews an optimized stop order for up to four riders, but does not book, group, or assign a shared ride.
+- Driver location sharing requires the driver to keep the dashboard open, grant browser location permission, and opt in. The seeded coordinates remain until a location update is sent.
+- The rider page does not restore an in-progress ride after a page refresh.

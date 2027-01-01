@@ -94,10 +94,25 @@
         margin-bottom: 12px;
       }
 
-      #login-button {
+      .login-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+
+      #login-button,
+      #register-button {
         width: 100%;
+      }
+
+      #login-button {
         color: #fff;
         background: #1769d2;
+      }
+
+      #register-button {
+        color: #1769d2;
+        background: #e8f1fc;
       }
 
       #login-message {
@@ -232,6 +247,169 @@
         line-height: 1.45;
       }
 
+      .ride-control {
+        margin-top: 14px;
+        padding-top: 14px;
+        border-top: 1px solid #dce8f6;
+      }
+
+      .ride-control label {
+        margin: 0 0 7px;
+      }
+
+      .control-row {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 8px;
+        align-items: center;
+      }
+
+      .control-row input {
+        width: 76px;
+        margin: 0;
+        padding: 9px;
+      }
+
+      #cancel-ride,
+      #send-sos {
+        color: #fff;
+        background: #b42318;
+      }
+
+      .notice {
+        margin: 0 0 10px;
+        color: #8a2c0d;
+        font-size: 0.84rem;
+        line-height: 1.45;
+      }
+
+      .control-result {
+        min-height: 20px;
+        margin: 8px 0 0;
+        color: #475467;
+        font-size: 0.84rem;
+      }
+
+      .route-planner {
+        margin-top: 24px;
+        padding: 16px;
+        border: 1px solid #dce8f6;
+        border-radius: 14px;
+        background: #fff;
+      }
+
+      .route-planner h2 {
+        margin: 0;
+        font-size: 1.08rem;
+      }
+
+      .planner-help,
+      #shared-map-hint,
+      #shared-route-message {
+        color: #64748b;
+        font-size: 0.84rem;
+        line-height: 1.45;
+      }
+
+      .planner-help {
+        margin: 8px 0 14px;
+      }
+
+      .shared-start,
+      .shared-stop {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 8px;
+        align-items: center;
+      }
+
+      .shared-start {
+        padding-bottom: 12px;
+        border-bottom: 1px solid #e5eaf1;
+      }
+
+      .shared-point-label {
+        display: block;
+        margin-bottom: 3px;
+        font-size: 0.84rem;
+        font-weight: 650;
+      }
+
+      .shared-point-value {
+        color: #64748b;
+        font-size: 0.78rem;
+        overflow-wrap: anywhere;
+      }
+
+      .shared-rider {
+        min-width: 0;
+        margin: 12px 0;
+        padding: 10px;
+        border: 1px solid #e5eaf1;
+        border-radius: 10px;
+      }
+
+      .shared-rider legend {
+        padding: 0 5px;
+        font-size: 0.84rem;
+        font-weight: 650;
+      }
+
+      .shared-stop + .shared-stop {
+        margin-top: 10px;
+      }
+
+      .shared-start button,
+      .shared-stop button,
+      .planner-actions button {
+        min-height: 38px;
+        padding: 0 10px;
+        font-size: 0.82rem;
+      }
+
+      .shared-start button,
+      .shared-stop button,
+      #add-shared-rider {
+        color: #1769d2;
+        background: #e8f1fc;
+      }
+
+      .planner-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+
+      #optimize-shared-route {
+        color: #fff;
+        background: #1769d2;
+      }
+
+      #shared-map-hint {
+        min-height: 20px;
+        margin: 10px 0 0;
+      }
+
+      #shared-route-message {
+        margin: 8px 0 0;
+      }
+
+      #shared-route-message.error {
+        color: #b42318;
+      }
+
+      #shared-route-results {
+        margin: 8px 0 0;
+        padding-left: 22px;
+        color: #344054;
+        font-size: 0.84rem;
+        line-height: 1.5;
+      }
+
+      #shared-route-results:empty {
+        display: none;
+      }
+
       #map {
         min-height: 100vh;
         background: #dce6ef;
@@ -282,7 +460,10 @@
             required
           >
 
-          <button id="login-button" type="submit">Log in</button>
+          <div class="login-actions">
+            <button id="login-button" type="submit">Log in</button>
+            <button id="register-button" type="button">Sign up</button>
+          </div>
           <p id="login-message" role="status" aria-live="polite"></p>
         </form>
 
@@ -320,6 +501,55 @@
           <p id="fare"></p>
           <p id="fare-note"></p>
           <p id="ride-status" role="status" aria-live="polite"></p>
+          <button id="cancel-ride" type="button" hidden>Cancel ride</button>
+
+          <section id="split-fare-panel" class="ride-control" hidden>
+            <label for="split-riders">Split fare between riders (1-4)</label>
+            <div class="control-row">
+              <input id="split-riders" type="number" min="1" max="4" step="1" value="2">
+              <button id="split-fare" type="button">Split fare</button>
+            </div>
+            <p id="split-result" class="control-result" role="status" aria-live="polite"></p>
+          </section>
+
+          <section id="sos-panel" class="ride-control" hidden>
+            <p class="notice">SOS only records an alert in this app. It does not notify anyone or contact emergency services.</p>
+            <button id="send-sos" type="button">Record SOS alert</button>
+            <p id="sos-message" class="control-result" role="status" aria-live="polite"></p>
+          </section>
+
+          <section id="rating-panel" class="ride-control" hidden>
+            <label for="rating-stars">Rate your driver (1-5 stars)</label>
+            <div class="control-row">
+              <input id="rating-stars" type="number" min="1" max="5" step="1" value="5">
+              <button id="rate-driver" type="button">Submit rating</button>
+            </div>
+            <p id="rating-message" class="control-result" role="status" aria-live="polite"></p>
+          </section>
+        </section>
+
+        <section class="route-planner" aria-labelledby="shared-route-title">
+          <h2 id="shared-route-title">Shared-route planner</h2>
+          <p class="planner-help">
+            Preview an optimized stop order for up to four riders. This does not book or assign a shared ride.
+          </p>
+          <div class="shared-start">
+            <div>
+              <span class="shared-point-label">Vehicle start</span>
+              <span id="shared-start-value" class="shared-point-value">Not selected</span>
+            </div>
+            <button id="choose-shared-start" type="button">Choose on map</button>
+          </div>
+          <div id="shared-riders"></div>
+          <div class="planner-actions">
+            <button id="add-shared-rider" type="button">Add rider</button>
+            <button id="optimize-shared-route" type="button" disabled>Optimize route</button>
+          </div>
+          <p id="shared-map-hint" role="status" aria-live="polite">
+            Choose a point, then click the map to set its location.
+          </p>
+          <p id="shared-route-message" role="status" aria-live="polite"></p>
+          <ol id="shared-route-results" aria-label="Optimized stop order"></ol>
         </section>
       </section>
 

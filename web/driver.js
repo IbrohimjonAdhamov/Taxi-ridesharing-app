@@ -4,6 +4,8 @@ const passwordInput = document.getElementById("password");
 const loginButton = document.getElementById("login-button");
 const message = document.getElementById("message");
 const rideList = document.getElementById("ride-list");
+const locationToggle = document.getElementById("location-toggle");
+const locationMessage = document.getElementById("location-message");
 
 let token = null;
 let ridePollTimer = null;
@@ -11,6 +13,9 @@ let activeRideId = null;
 let acceptingRideId = null;
 let rideActionPending = false;
 let resetMessage = null;
+let locationWatchId = null;
+let pendingPosition = null;
+let locationUpdateInProgress = false;
 const STEPS = [
   { label: "Arrived", status: "arrived" },
   { label: "Start ride", status: "in_progress" },
@@ -44,6 +49,8 @@ async function login(username, password) {
 
     token = data.access_token;
     passwordInput.value = "";
+    locationToggle.disabled = false;
+    locationMessage.textContent = "Location sharing is off.";
     if (ridePollTimer) {
       clearTimeout(ridePollTimer);
       ridePollTimer = null;
@@ -71,6 +78,7 @@ async function authFetch(url, options = {}) {
     rideActionPending = false;
     stepIndex = 0;
     resetMessage = null;
+    stopLocationSharing("Your login expired. Location sharing stopped.");
     if (ridePollTimer) {
       clearTimeout(ridePollTimer);
       ridePollTimer = null;
@@ -81,6 +89,26 @@ async function authFetch(url, options = {}) {
   return response;
 }
 
+function showCurrentRide(data) {
+  if (data.ride_id === null) {
+    return false;
+  }
+  if (!Object.prototype.hasOwnProperty.call(NEXT_STEP, data.status)) {
+    message.textContent = "The server returned an unknown ride status.";
+    scheduleRideSync();
+    return true;
+  }
+
+  activeRideId = data.ride_id;
+  acceptingRideId = null;
+  stepIndex = NEXT_STEP[data.status];
+  resetMessage = null;
+  showStepButton();
+  message.textContent =
+    `Restored ride ${activeRideId}. Next: ${STEPS[stepIndex].label}.`;
+  return true;
+}
+
 async function loadRides() {
   ridePollTimer = null;
   if (!token || activeRideId !== null || acceptingRideId !== null) {
@@ -88,6 +116,36 @@ async function loadRides() {
   }
 
   try {
+    const currentResponse = await authFetch("/driver/rides/current");
+    if (activeRideId !== null || acceptingRideId !== null) {
+      return;
+    }
+    if (!token || activeRideId !== null || acceptingRideId !== null) {
+      return;
+    }
+    if (currentResponse.status === 401) {
+      return;
+    }
+
+    const currentRide = await currentResponse.json();
+    if (activeRideId !== null || acceptingRideId !== null) {
+      return;
+    }
+    if (!token || activeRideId !== null || acceptingRideId !== null) {
+      return;
+    }
+    if (!currentResponse.ok) {
+      message.textContent =
+        typeof currentRide.detail === "string"
+          ? currentRide.detail
+          : "Couldn't check your current ride.";
+      ridePollTimer = setTimeout(loadRides, 5000);
+      return;
+    }
+    if (showCurrentRide(currentRide)) {
+      return;
+    }
+
     const response = await authFetch("/driver/rides/available");
     if (activeRideId !== null || acceptingRideId !== null) {
       return;
@@ -203,20 +261,7 @@ async function syncWithServer() {
       return;
     }
 
-    if (data.ride_id !== null) {
-      if (!Object.prototype.hasOwnProperty.call(NEXT_STEP, data.status)) {
-        message.textContent = "The server returned an unknown ride status.";
-        scheduleRideSync();
-        return;
-      }
-
-      activeRideId = data.ride_id;
-      acceptingRideId = null;
-      stepIndex = NEXT_STEP[data.status];
-      resetMessage = null;
-      showStepButton();
-      message.textContent =
-        `Restored ride ${activeRideId}. Next: ${STEPS[stepIndex].label}.`;
+    if (showCurrentRide(data)) {
       return;
     }
 
@@ -370,10 +415,177 @@ function showStepButton() {
     }
   });
 
-  item.append(details, stepButton);
+  const actions = document.createElement("div");
+  actions.className = "ride-actions";
+  actions.append(stepButton);
+
+  if (stepIndex < 3) {
+    const cancelButton = document.createElement("button");
+    cancelButton.type = "button";
+    cancelButton.id = "cancel-ride";
+    cancelButton.textContent = "Cancel ride";
+    cancelButton.addEventListener("click", cancelActiveRide);
+    actions.append(cancelButton);
+  }
+
+  item.append(details, actions);
   rideList.append(item);
   scheduleRideSync();
 }
+
+async function cancelActiveRide() {
+  if (
+    !token ||
+    activeRideId === null ||
+    stepIndex >= 3 ||
+    rideActionPending ||
+    !window.confirm("Cancel this ride?")
+  ) {
+    return;
+  }
+
+  const rideId = activeRideId;
+  rideActionPending = true;
+  if (ridePollTimer) {
+    clearTimeout(ridePollTimer);
+    ridePollTimer = null;
+  }
+  message.textContent = `Cancelling ride ${rideId}...`;
+
+  try {
+    const response = await authFetch(
+      `/rides/${rideId}/status?new_status=cancelled`,
+      { method: "POST" },
+    );
+    if (response.status === 401) {
+      rideActionPending = false;
+      return;
+    }
+
+    const data = await response.json();
+    rideActionPending = false;
+    if (response.status === 409) {
+      await syncWithServer();
+      return;
+    }
+    if (!response.ok) {
+      message.textContent =
+        typeof data.detail === "string"
+          ? data.detail
+          : "Couldn't cancel the ride.";
+      scheduleRideSync();
+      return;
+    }
+
+    await syncWithServer();
+  } catch {
+    rideActionPending = false;
+    if (token) {
+      await syncWithServer();
+    }
+  }
+}
+
+function stopLocationSharing(status = "Location sharing is off.") {
+  if (locationWatchId !== null) {
+    navigator.geolocation.clearWatch(locationWatchId);
+    locationWatchId = null;
+  }
+  pendingPosition = null;
+  locationToggle.textContent = "Share my location";
+  locationToggle.disabled = !token;
+  locationMessage.textContent = status;
+}
+
+async function flushLocationUpdate() {
+  if (locationUpdateInProgress || !token || locationWatchId === null) {
+    return;
+  }
+
+  locationUpdateInProgress = true;
+  while (pendingPosition && token && locationWatchId !== null) {
+    const position = pendingPosition;
+    pendingPosition = null;
+    const latitude = position.coords.latitude;
+    const longitude = position.coords.longitude;
+
+    try {
+      const response = await authFetch(
+        `/drivers/me/location?lat=${encodeURIComponent(latitude)}&lon=${encodeURIComponent(longitude)}`,
+        { method: "PUT" },
+      );
+      if (response.status === 401) {
+        break;
+      }
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(
+          typeof data.detail === "string"
+            ? data.detail
+            : "Couldn't update your location.",
+        );
+      }
+      if (locationWatchId !== null) {
+        locationMessage.textContent =
+          `Location shared at ${latitude.toFixed(5)}, ${longitude.toFixed(5)}.`;
+      }
+    } catch (error) {
+      if (token) {
+        locationMessage.textContent =
+          error instanceof Error ? error.message : String(error);
+      }
+    }
+  }
+  locationUpdateInProgress = false;
+}
+
+function toggleLocationSharing() {
+  if (locationWatchId !== null) {
+    stopLocationSharing();
+    return;
+  }
+  if (!token) {
+    locationMessage.textContent = "Log in before sharing your location.";
+    return;
+  }
+  if (!navigator.geolocation) {
+    locationMessage.textContent =
+      "This browser does not support location sharing.";
+    return;
+  }
+  if (!window.isSecureContext) {
+    locationMessage.textContent =
+      "Location sharing requires HTTPS or localhost.";
+    return;
+  }
+
+  locationToggle.disabled = true;
+  locationMessage.textContent = "Waiting for location permission...";
+  try {
+    locationWatchId = navigator.geolocation.watchPosition(
+      (position) => {
+        pendingPosition = position;
+        void flushLocationUpdate();
+      },
+      (error) => {
+        stopLocationSharing(`Couldn't get your location: ${error.message}`);
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
+    );
+    locationToggle.textContent = "Stop sharing";
+    locationToggle.disabled = false;
+    locationMessage.textContent = "Waiting for your current location...";
+  } catch (error) {
+    stopLocationSharing(
+      error instanceof Error
+        ? error.message
+        : "Couldn't start location sharing.",
+    );
+  }
+}
+
+locationToggle.addEventListener("click", toggleLocationSharing);
 
 loginForm.addEventListener("submit", async (event) => {
   event.preventDefault();
