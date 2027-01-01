@@ -47,6 +47,15 @@ def test_map_page_and_script_are_served(client):
     assert script.status_code == 200
     assert "/driver-location" in script.text
 
+    driver_page = client.get("/driver")
+    assert driver_page.status_code == 200
+    assert 'id="ride-list"' in driver_page.text
+    assert 'src="driver.js"' in driver_page.text
+
+    driver_script = client.get("/driver.js")
+    assert driver_script.status_code == 200
+    assert "async function loadRides()" in driver_script.text
+
 
 def test_register_and_login(client):
     credentials = {
@@ -256,10 +265,9 @@ def test_completed_ride_releases_driver(client):
         )
         assert response.status_code == 200
 
-    drivers = client.get("/drivers")
-    assert drivers.status_code == 200
-    bobur = next(driver for driver in drivers.json() if driver["name"] == "Bobur")
-    assert bobur["is_available"] is True
+    bobur = database.get_driver("Bobur")
+    assert bobur is not None
+    assert bobur[4] == 1
 
 
 def test_other_rider_cannot_match_split_track_or_send_sos(client):
@@ -361,3 +369,152 @@ def test_only_linked_driver_can_accept_ride(client):
         headers=unlinked_headers,
     )
     assert unlinked_attempt.status_code == 403
+
+
+def test_driver_updates_only_their_own_location(client):
+    rider_headers = login_headers(client, "locationrider")
+    rider_attempt = client.put(
+        "/drivers/me/location",
+        params={"lat": 40.41, "lon": 71.81},
+        headers=rider_headers,
+    )
+    assert rider_attempt.status_code == 403
+
+    create_driver_account("bobur.driver", "Bobur", "correct-password")
+    driver_login = client.post(
+        "/login",
+        json={"username": "bobur.driver", "password": "correct-password"},
+    )
+    assert driver_login.status_code == 200
+    driver_headers = {
+        "Authorization": f"Bearer {driver_login.json()['access_token']}"
+    }
+    updated = client.put(
+        "/drivers/me/location",
+        params={"lat": 40.41, "lon": 71.81},
+        headers=driver_headers,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["location"] == [40.41, 71.81]
+
+    invalid_location = client.put(
+        "/drivers/me/location",
+        params={"lat": 91, "lon": 71.81},
+        headers=driver_headers,
+    )
+    assert invalid_location.status_code == 422
+
+    assert client.get("/drivers").status_code == 404
+
+
+def test_rider_can_rate_only_their_completed_ride_once(client):
+    rider_headers = login_headers(client, "ratingrider")
+    other_rider_headers = login_headers(client, "otherratingrider")
+    requested = client.post("/rides", json=RIDE_REQUEST, headers=rider_headers)
+    assert requested.status_code == 200
+    ride_id = requested.json()["ride_id"]
+
+    create_driver_account("bobur.driver", "Bobur", "correct-password")
+    driver_login = client.post(
+        "/login",
+        json={"username": "bobur.driver", "password": "correct-password"},
+    )
+    assert driver_login.status_code == 200
+    driver_headers = {
+        "Authorization": f"Bearer {driver_login.json()['access_token']}"
+    }
+
+    unfinished = client.post(
+        f"/rides/{ride_id}/rating",
+        params={"stars": 5},
+        headers=rider_headers,
+    )
+    assert unfinished.status_code == 409
+
+    accepted = client.post(f"/rides/{ride_id}/accept", headers=driver_headers)
+    assert accepted.status_code == 200
+    for status in ("arrived", "in_progress", "awaiting_payment", "completed"):
+        response = client.post(
+            f"/rides/{ride_id}/status",
+            params={"new_status": status},
+            headers=driver_headers,
+        )
+        assert response.status_code == 200
+
+    rating = client.post(
+        f"/rides/{ride_id}/rating",
+        params={"stars": 5},
+        headers=rider_headers,
+    )
+    assert rating.status_code == 200
+    assert rating.json() == {"ride_id": ride_id, "stars": 5}
+
+    duplicate = client.post(
+        f"/rides/{ride_id}/rating",
+        params={"stars": 4},
+        headers=rider_headers,
+    )
+    assert duplicate.status_code == 409
+
+    other_rider = client.post(
+        f"/rides/{ride_id}/rating",
+        params={"stars": 5},
+        headers=other_rider_headers,
+    )
+    assert other_rider.status_code == 404
+
+    connection = database.connect()
+    try:
+        saved_rating = connection.execute(
+            "SELECT ride_id, driver_id, stars FROM ratings WHERE ride_id = ?",
+            (ride_id,),
+        ).fetchone()
+    finally:
+        connection.close()
+    bobur = database.get_driver("Bobur")
+    assert bobur is not None
+    assert saved_rating == (ride_id, bobur[0], 5)
+
+
+def test_available_rides_are_driver_only_and_hide_accepted_rides(client):
+    no_token = client.get("/driver/rides/available")
+    assert no_token.status_code == 401
+
+    rider_headers = login_headers(client, "available-rider")
+    rider_access = client.get(
+        "/driver/rides/available",
+        headers=rider_headers,
+    )
+    assert rider_access.status_code == 403
+
+    requested = client.post("/rides", json=RIDE_REQUEST, headers=rider_headers)
+    assert requested.status_code == 200
+    ride_id = requested.json()["ride_id"]
+
+    create_driver_account("bobur.driver", "Bobur", "correct-password")
+    driver_login = client.post(
+        "/login",
+        json={"username": "bobur.driver", "password": "correct-password"},
+    )
+    assert driver_login.status_code == 200
+    driver_headers = {
+        "Authorization": f"Bearer {driver_login.json()['access_token']}"
+    }
+
+    available = client.get(
+        "/driver/rides/available",
+        headers=driver_headers,
+    )
+    assert available.status_code == 200
+    assert available.json() == [
+        {"ride_id": ride_id, "pickup": [40.3870, 71.7870]}
+    ]
+
+    accepted = client.post(f"/rides/{ride_id}/accept", headers=driver_headers)
+    assert accepted.status_code == 200
+    after_accept = client.get(
+        "/driver/rides/available",
+        headers=driver_headers,
+    )
+    assert after_accept.status_code == 200
+    assert after_accept.json() == []

@@ -82,6 +82,35 @@
         margin: 0 0 20px;
       }
 
+      .login-form {
+        margin: 0 0 18px;
+        padding: 16px;
+        border: 1px solid #dce8f6;
+        border-radius: 14px;
+        background: #f6f9fd;
+      }
+
+      .login-form input {
+        margin-bottom: 12px;
+      }
+
+      #login-button {
+        width: 100%;
+        color: #fff;
+        background: #1769d2;
+      }
+
+      #login-message {
+        min-height: 20px;
+        margin: 10px 0 0;
+        color: #64748b;
+        font-size: 0.85rem;
+      }
+
+      #login-message.error {
+        color: #b42318;
+      }
+
       .point {
         display: grid;
         grid-template-columns: 12px 1fr;
@@ -233,6 +262,29 @@
       <section class="panel" aria-labelledby="page-title">
         <h1 class="brand" id="page-title">Fergana Taxi</h1>
         <p class="subtitle">Choose your pickup and destination, then follow your driver on the map.</p>
+
+        <form id="login-form" class="login-form">
+          <label for="login-username">Username</label>
+          <input
+            id="login-username"
+            name="username"
+            type="text"
+            autocomplete="username"
+            required
+          >
+
+          <label for="login-password">Password</label>
+          <input
+            id="login-password"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            required
+          >
+
+          <button id="login-button" type="submit">Log in</button>
+          <p id="login-message" role="status" aria-live="polite"></p>
+        </form>
 
         <label for="rider-name">Your name</label>
         <input id="rider-name" name="rider-name" type="text" value="Rider" maxlength="80" autocomplete="name">

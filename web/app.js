@@ -11,6 +11,11 @@ const pickupValue = document.getElementById("pickup-value");
 const dropoffValue = document.getElementById("dropoff-value");
 const requestButton = document.getElementById("request-ride");
 const clearButton = document.getElementById("clear-selection");
+const loginForm = document.getElementById("login-form");
+const loginUsernameInput = document.getElementById("login-username");
+const loginPasswordInput = document.getElementById("login-password");
+const loginButton = document.getElementById("login-button");
+const loginMessage = document.getElementById("login-message");
 const selectionHelp = document.getElementById("selection-help");
 const statusMessage = document.getElementById("status");
 const rideSummary = document.getElementById("ride-summary");
@@ -40,6 +45,7 @@ let rideCreated = false;
 let rideInProgress = false;
 let activeRideId = null;
 let pollTimer = null;
+let token = null;
 
 function formatPoint(point) {
   return `${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}`;
@@ -51,7 +57,7 @@ function setStatus(message, isError = false) {
 }
 
 function updateButtons() {
-  const canStartRide = pickup && dropoff && riderNameInput.value.trim();
+  const canStartRide = token && pickup && dropoff && riderNameInput.value.trim();
   requestButton.disabled = Boolean(rideInProgress || rideCreated || !canStartRide);
   clearButton.disabled = Boolean(rideInProgress || (!pickup && !dropoff));
 }
@@ -136,8 +142,75 @@ async function readJson(response) {
   return body;
 }
 
+async function login(username, password) {
+  loginMessage.textContent = "";
+  loginMessage.classList.remove("error");
+
+  try {
+    const response = await fetch("/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      loginMessage.textContent =
+        typeof data.detail === "string"
+          ? data.detail
+          : "Check your username (3-30 characters) and password (8-128 characters).";
+      loginMessage.classList.add("error");
+      return;
+    }
+
+    token = data.access_token;
+    loginPasswordInput.value = "";
+    loginMessage.textContent = `Logged in as ${data.username}.`;
+    updateButtons();
+  } catch (error) {
+    loginMessage.textContent =
+      error instanceof Error ? error.message : String(error);
+    loginMessage.classList.add("error");
+  }
+}
+
+function authFetch(url, options = {}) {
+  if (!token) {
+    throw new Error("Log in before requesting or tracking a ride.");
+  }
+
+  const headers = new Headers(options.headers);
+  headers.set("Authorization", `Bearer ${token}`);
+  return fetch(url, { ...options, headers }).then((response) => {
+    if (response.status === 401) {
+      token = null;
+      rideInProgress = false;
+      activeRideId = null;
+      if (pollTimer) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+      loginMessage.textContent = "Your login expired. Please log in again.";
+      loginMessage.classList.add("error");
+      updateButtons();
+    }
+    return response;
+  });
+}
+
+loginForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  loginButton.disabled = true;
+  await login(loginUsernameInput.value.trim(), loginPasswordInput.value);
+  loginButton.disabled = false;
+});
+
 requestButton.addEventListener("click", async () => {
   if (!pickup || !dropoff || rideInProgress || rideCreated) {
+    return;
+  }
+
+  if (!token) {
+    setStatus("Log in before requesting a ride.", true);
     return;
   }
 
@@ -152,7 +225,7 @@ requestButton.addEventListener("click", async () => {
   setStatus("Requesting your ride...");
 
   try {
-    const ride = await readJson(await fetch("/rides", {
+    const ride = await readJson(await authFetch("/rides", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -172,7 +245,7 @@ requestButton.addEventListener("click", async () => {
     rideStatusValue.textContent = FRIENDLY_RIDE_STATUSES.requested;
     setStatus("Ride requested. Finding a nearby driver...");
 
-    const match = await readJson(await fetch(`/rides/${ride.ride_id}/match`, {
+    const match = await readJson(await authFetch(`/rides/${ride.ride_id}/match`, {
       method: "POST",
     }));
 
@@ -198,7 +271,7 @@ requestButton.addEventListener("click", async () => {
 
 async function pollDriverLocation(rideId) {
   try {
-    const ride = await readJson(await fetch(`/rides/${rideId}`));
+    const ride = await readJson(await authFetch(`/rides/${rideId}`));
     rideStatusValue.textContent =
       FRIENDLY_RIDE_STATUSES[ride.status] || `Ride status: ${ride.status}`;
     if (ride.status === "requested") {
@@ -213,9 +286,9 @@ async function pollDriverLocation(rideId) {
       return;
     }
 
-    const response = await fetch(`/rides/${rideId}/driver-location`);
+    const response = await authFetch(`/rides/${rideId}/driver-location`);
     if (response.status === 409) {
-      const latestRide = await readJson(await fetch(`/rides/${rideId}`));
+      const latestRide = await readJson(await authFetch(`/rides/${rideId}`));
       rideStatusValue.textContent =
         FRIENDLY_RIDE_STATUSES[latestRide.status] || `Ride status: ${latestRide.status}`;
       rideInProgress = false;
@@ -238,6 +311,9 @@ async function pollDriverLocation(rideId) {
     setStatus(`Following ${driver.driver_name}. Location updates every 3 seconds.`);
     pollTimer = setTimeout(() => pollDriverLocation(rideId), 3000);
   } catch (error) {
+    if (!token) {
+      return;
+    }
     setStatus(
       `Couldn't refresh driver location: ${error instanceof Error ? error.message : String(error)}. Retrying...`,
       true,

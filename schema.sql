@@ -14,10 +14,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_drivers_user_id
 
 CREATE TABLE IF NOT EXISTS ratings (
     id INTEGER PRIMARY KEY,
+    ride_id INTEGER NOT NULL,
     driver_id INTEGER NOT NULL,
     stars INTEGER NOT NULL CHECK (stars BETWEEN 1 AND 5),
+    FOREIGN KEY (ride_id) REFERENCES rides (id),
     FOREIGN KEY (driver_id) REFERENCES drivers (id)
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ratings_ride_id
+    ON ratings (ride_id);
 
 CREATE TABLE IF NOT EXISTS rides (
     id INTEGER PRIMARY KEY,

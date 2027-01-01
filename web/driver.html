@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Driver dashboard - Fergana Taxi</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: Inter, "Segoe UI", Arial, sans-serif;
+        color: #172033;
+        background: #edf2f7;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        max-width: 720px;
+        margin: 0 auto;
+        padding: 32px 20px;
+      }
+
+      main {
+        padding: 24px;
+        border-radius: 16px;
+        background: #fff;
+        box-shadow: 0 8px 28px rgb(23 32 51 / 10%);
+      }
+
+      h1 {
+        margin-top: 0;
+      }
+
+      label {
+        display: block;
+        margin: 16px 0 6px;
+        font-weight: 650;
+      }
+
+      input {
+        width: 100%;
+        padding: 11px 12px;
+        border: 1px solid #d7dfeb;
+        border-radius: 9px;
+        font: inherit;
+      }
+
+      button {
+        min-height: 42px;
+        padding: 0 16px;
+        border: 0;
+        border-radius: 9px;
+        color: #fff;
+        background: #1769d2;
+        font: inherit;
+        font-weight: 650;
+        cursor: pointer;
+      }
+
+      #login-button {
+        width: 100%;
+        margin-top: 16px;
+      }
+
+      #message {
+        min-height: 24px;
+        color: #475467;
+      }
+
+      #ride-list {
+        display: grid;
+        gap: 12px;
+        padding: 0;
+        list-style: none;
+      }
+
+      #ride-list li {
+        display: flex;
+        justify-content: space-between;
+        gap: 16px;
+        align-items: center;
+        padding: 14px;
+        border: 1px solid #dce8f6;
+        border-radius: 12px;
+        background: #f6f9fd;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Driver dashboard</h1>
+
+      <form id="login-form">
+        <label for="username">Username</label>
+        <input id="username" name="username" type="text" autocomplete="username" required>
+
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+
+        <button id="login-button" type="submit">Log in</button>
+      </form>
+
+      <p id="message" role="status" aria-live="polite"></p>
+      <ul id="ride-list"></ul>
+    </main>
+    <script src="driver.js"></script>
+  </body>
+</html>

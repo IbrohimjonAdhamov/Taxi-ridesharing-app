@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
+import sqlite3
 
 import requests
 from fastapi import Depends, FastAPI, HTTPException, Query
@@ -11,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from auth import create_password, create_token, hash_token, verify_password
 from database import (
     add_driver,
-    add_rating as store_rating,
+    add_ride_rating,
     add_sos_alert,
     accept_ride,
     change_ride_status,
@@ -20,8 +21,7 @@ from database import (
     create_ride,
     create_session,
     create_user,
-    get_average_rating,
-    get_driver,
+    get_available_rides,
     get_driver_by_user_id,
     get_drivers as fetch_drivers,
     get_ride_fare,
@@ -87,6 +87,16 @@ def map_screen():
     return FileResponse(WEB_DIR / "index.html")
 
 
+@app.get("/driver", include_in_schema=False)
+def driver_screen():
+    return FileResponse(WEB_DIR / "driver.html")
+
+
+@app.get("/driver.js", include_in_schema=False)
+def driver_script():
+    return FileResponse(WEB_DIR / "driver.js", media_type="text/javascript")
+
+
 @app.post("/register")
 def register(credentials: Credentials):
     salt, password_hash = create_password(credentials.password)
@@ -148,6 +158,19 @@ def require_driver(
     return user
 
 
+@app.get("/driver/rides/available")
+def available_rides(
+    user: tuple[int, str, str] = Depends(require_driver),
+):
+    return [
+        {
+            "ride_id": ride_id,
+            "pickup": (latitude, longitude),
+        }
+        for ride_id, latitude, longitude in get_available_rides()
+    ]
+
+
 @app.get("/me")
 def read_current_user(
     user: tuple[int, str, str] = Depends(current_user),
@@ -193,11 +216,6 @@ def driver_to_dict(row: tuple[int, str, float, float, int]) -> dict[str, object]
     }
 
 
-@app.get("/drivers")
-def get_drivers():
-    return [driver_to_dict(row) for row in fetch_drivers()]
-
-
 @app.post("/routes/optimize")
 def optimize_shared_route(request: RouteOptimizationRequest):
     start = (request.start.lat, request.start.lon)
@@ -221,30 +239,25 @@ def optimize_shared_route(request: RouteOptimizationRequest):
     }
 
 
-@app.put("/drivers/{name}/location")
+@app.put("/drivers/me/location")
 def update_driver_location(
-    name: str,
+    user: tuple[int, str, str] = Depends(require_driver),
     lat: float = Query(ge=-90, le=90),
     lon: float = Query(ge=-180, le=180),
 ):
-    if not update_location(name, lat, lon):
-        raise HTTPException(status_code=404, detail=f"Driver '{name}' not found")
+    driver = get_driver_by_user_id(user[0])
+    if driver is None:
+        raise HTTPException(
+            status_code=403,
+            detail="No driver is linked to this account",
+        )
+    if not update_location(driver[0], lat, lon):
+        raise HTTPException(status_code=404, detail="Driver not found")
 
-    row = get_driver(name)
+    row = get_driver_by_user_id(user[0])
     if row is None:
-        raise HTTPException(status_code=404, detail=f"Driver '{name}' not found")
+        raise HTTPException(status_code=404, detail="Driver not found")
     return driver_to_dict(row)
-
-
-@app.post("/drivers/{name}/ratings")
-def rate_driver(name: str, stars: int = Query(ge=1, le=5)):
-    if not store_rating(name, stars):
-        raise HTTPException(status_code=404, detail=f"Driver '{name}' not found")
-
-    return {
-        "name": name,
-        "average_rating": get_average_rating(name),
-    }
 
 
 @app.post("/rides")
@@ -289,6 +302,40 @@ def read_ride(
     if status is None:
         raise HTTPException(status_code=404, detail="Ride not found")
     return {"ride_id": ride_id, "status": status.value}
+
+
+@app.post("/rides/{ride_id}/rating")
+def rate_ride(
+    ride_id: int,
+    stars: int = Query(ge=1, le=5),
+    user: tuple[int, str, str] = Depends(current_user),
+):
+    if user[2] != "rider":
+        raise HTTPException(status_code=403, detail="Rider account required")
+
+    participants = get_ride_participants(ride_id)
+    if participants is None or participants[0] != user[0]:
+        raise HTTPException(status_code=404, detail="Ride not found")
+
+    if get_ride_status(ride_id) is not RideStatus.COMPLETED:
+        raise HTTPException(
+            status_code=409,
+            detail="Only completed rides can be rated",
+        )
+
+    driver_id = participants[1]
+    if driver_id is None:
+        raise HTTPException(status_code=409, detail="Ride has no assigned driver")
+
+    try:
+        add_ride_rating(ride_id, driver_id, stars)
+    except sqlite3.IntegrityError as error:
+        raise HTTPException(
+            status_code=409,
+            detail="This ride has already been rated",
+        ) from error
+
+    return {"ride_id": ride_id, "stars": stars}
 
 
 @app.get("/rides/{ride_id}/driver-location")

@@ -29,6 +29,15 @@ def init_db() -> None:
             )
             connection.commit()
 
+        rating_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(ratings)")
+        }
+        if rating_columns and "ride_id" not in rating_columns:
+            connection.execute(
+                "ALTER TABLE ratings ADD COLUMN ride_id INTEGER REFERENCES rides(id)"
+            )
+            connection.commit()
+
         schema = Path(__file__).with_name("schema.sql").read_text(
             encoding="utf-8"
         )
@@ -171,23 +180,17 @@ def get_driver_by_user_id(
         connection.close()
 
 
-def add_rating(name: str, stars: int) -> bool:
+def add_ride_rating(ride_id: int, driver_id: int, stars: int) -> None:
     connection = connect()
     try:
-        cursor = connection.execute(
-            "SELECT id FROM drivers WHERE name = ?",
-            (name,),
-        )
-        driver = cursor.fetchone()
-        if driver is None:
-            return False
-
         connection.execute(
-            "INSERT INTO ratings (driver_id, stars) VALUES (?, ?)",
-            (driver[0], stars),
+            """
+            INSERT INTO ratings (ride_id, driver_id, stars)
+            VALUES (?, ?, ?)
+            """,
+            (ride_id, driver_id, stars),
         )
         connection.commit()
-        return True
     finally:
         connection.close()
 
@@ -210,16 +213,16 @@ def get_average_rating(name: str) -> float | None:
         connection.close()
 
 
-def update_location(name: str, lat: float, lon: float) -> bool:
+def update_location(driver_id: int, lat: float, lon: float) -> bool:
     connection = connect()
     try:
         cursor = connection.execute(
             """
             UPDATE drivers
             SET latitude = ?, longitude = ?
-            WHERE name = ?
+            WHERE id = ?
             """,
-            (lat, lon, name),
+            (lat, lon, driver_id),
         )
         connection.commit()
         return cursor.rowcount > 0
@@ -391,6 +394,24 @@ def count_waiting_rides() -> int:
             (RideStatus.REQUESTED.value,),
         )
         return cursor.fetchone()[0]
+    finally:
+        connection.close()
+
+
+def get_available_rides() -> list[tuple[int, float, float]]:
+    connection = connect()
+    try:
+        cursor = connection.execute(
+            """
+            SELECT id, pickup_latitude, pickup_longitude
+            FROM rides
+            WHERE status = ?
+                AND created_at >= datetime('now', '-5 minutes')
+            ORDER BY created_at ASC
+            """,
+            (RideStatus.REQUESTED.value,),
+        )
+        return cursor.fetchall()
     finally:
         connection.close()
 
